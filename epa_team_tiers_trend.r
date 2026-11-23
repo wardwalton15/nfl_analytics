@@ -102,10 +102,11 @@ for (tm in teams$team) {
 }
 teams$logo <- file.path(logo_dir, paste0(teams$team, '.png'))
 
-# Square window framed on current positions (45° bands stay true); long trails run off the edge.
-xr <- range(teams$offense_epa); yr <- range(-teams$defense_epa_allowed)
-lim <- (max(diff(xr), diff(yr)) + .12) / 2
-xl <- mean(xr) + c(-lim, lim); yl <- mean(yr) + c(-lim, lim)
+# Window hugs every logo and trail start; each axis scales independently to fill the square panel.
+frame_pad <- .025
+xl <- range(teams$offense_epa, teams$start_offense_epa) + c(-frame_pad, frame_pad)
+yl <- range(-teams$defense_epa_allowed, -teams$start_defense_epa) + c(-frame_pad, frame_pad)
+lim <- max(diff(xl), diff(yl)) / 2
 break_step <- if (lim > .3) .2 else .1
 clip_band <- function(poly, threshold, above) {
   if (!nrow(poly)) return(poly)
@@ -127,9 +128,13 @@ bands <- bind_rows(lapply(seq_along(tier_names), function(i) {
 }))
 
 # Deterministic logo collision resolution; leaders show displaced true locations.
-anchor <- cbind(teams$offense_epa, -teams$defense_epa_allowed)
+# Solved in panel-fraction units because the two axes have different scales.
+window_size <- c(diff(xl), diff(yl))
+to_panel <- function(m) cbind((m[, 1] - xl[1]) / window_size[1], (m[, 2] - yl[1]) / window_size[2])
+true_xy <- cbind(teams$offense_epa, -teams$defense_epa_allowed)
+anchor <- to_panel(true_xy)
 pos <- anchor
-min_distance <- 2 * lim * .075
+min_distance <- .075
 for (iteration in 1:800) {
   pos <- pos + .012 * (anchor - pos)
   for (i in 1:(nrow(pos) - 1)) for (j in (i + 1):nrow(pos)) {
@@ -140,11 +145,11 @@ for (iteration in 1:800) {
       pos[i, ] <- pos[i, ] - push; pos[j, ] <- pos[j, ] + push
     }
   }
-  pos[, 1] <- pmax(xl[1] + min_distance / 2, pmin(xl[2] - min_distance / 2, pos[, 1]))
-  pos[, 2] <- pmax(yl[1] + min_distance / 2, pmin(yl[2] - min_distance / 2, pos[, 2]))
+  pos[] <- pmax(min_distance / 2, pmin(1 - min_distance / 2, pos))
 }
-teams$logo_x <- pos[, 1]; teams$logo_y <- pos[, 2]
-teams$moved <- sqrt(rowSums((pos - anchor)^2)) > .004
+teams$logo_x <- xl[1] + pos[, 1] * window_size[1]
+teams$logo_y <- yl[1] + pos[, 2] * window_size[2]
+teams$moved <- sqrt(rowSums((pos - anchor)^2)) > .008
 write.csv(teams |> select(team, offense_epa, defense_epa_allowed, logo_x, logo_y, moved),
           file.path(out_dir, 'logo_positions.csv'), row.names = FALSE)
 
@@ -178,7 +183,7 @@ plot <- ggplot() +
                      labels = scales::label_number(accuracy = .1)) +
   scale_y_continuous(breaks = seq(ceiling(yl[1] / break_step), floor(yl[2] / break_step)) * break_step,
                      labels = function(x) sprintf('%.1f', ifelse(abs(x) < 1e-8, 0, -x))) +
-  coord_fixed(xlim = xl, ylim = yl, expand = FALSE) +
+  coord_fixed(ratio = diff(xl) / diff(yl), xlim = xl, ylim = yl, expand = FALSE) +
   labs(x = 'OFFENSIVE EPA / PLAY  →', y = 'DEFENSIVE EPA / PLAY ALLOWED  →') +
   theme_minimal(base_family = 'Arial', base_size = 12) +
   theme(plot.background = element_rect(fill = bg, color = NA),
@@ -255,7 +260,7 @@ writeLines(c(
   paste('nflverse source timestamp:', paste(source_time, collapse = ' ')),
   'Logo = season-to-date offense EPA/play vs defense EPA/play allowed (same as epa_team_tiers.r date mode).',
   sprintf('Trend line = straight path from the team\'s cumulative season position before its last %d games to now.', n_recent),
-  'Window is framed on current positions; long trend lines may run off the plot edge (see trail_positions.csv).',
+  'Window is fitted to all logos and trail starts; the x and y axes use different scales to fill the panel.',
   'Uses each team\'s own games, so bye weeks do not shorten the window. Hollow dot marks the start.',
   sprintf('Trend colour: net EPA/play change >= +%.2f rising, <= -%.2f falling, otherwise neutral grey.',
           trend_cut, trend_cut),
